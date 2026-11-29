@@ -215,7 +215,7 @@ export function buildForms(rgba, width, height, analysis) {
   const out = [];
   for (const form of forms) {
     // Narrow samples are cheap to walk; a four-byte stream gets fewer steps so the set still fits.
-    const { out: data, bytes } = bestMask(form.samples, width, height, form.bpp, form.bpp === 1 ? 24 : 8);
+    const { out: data, bytes } = bestMask(form.samples, width, height, form.bpp, form.bpp === 1 ? 24 : 5);
     out.push({ ...form, data, bytes });
   }
   out.sort((a, b) => a.bytes - b.bytes);
