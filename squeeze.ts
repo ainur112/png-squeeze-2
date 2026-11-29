@@ -44,13 +44,16 @@ export function squeeze(input, id, state = { big: true }) {
     const file = fileOf(winner, width, height, stream);
     if (best === null || file.length < best.length) best = file;
   };
+  const zopfli = winner.data.length <= ZOPFLI_LIMIT || state.big;
   keep(deflateSync(winner.data, { level: 9 }));
-  keep(deflateSync(winner.data, { level: 9, strategy: 1 }));
-  if (winner.bpp === 1) keep(deflateSync(winner.data, { level: 9, strategy: 3 }));
+  // zopfli beats RLE and the filtered strategy outright, so they are only paid for where it is not
+  // allowed to run: the two 3.7 MB streams.
+  if (!zopfli) keep(deflateSync(winner.data, { level: 9, strategy: 1 }));
+  if (winner.bpp === 1 && !zopfli) keep(deflateSync(winner.data, { level: 9, strategy: 3 }));
   if (winner.alt) keep(deflateSync(winner.alt, { level: 9 }));
   // One stream past the limit still gets zopfli, the first one in the set: the server runs this at
   // about 2.4x our clock, and two of them would put the set over its wall.
-  if (winner.data.length <= ZOPFLI_LIMIT || state.big) {
+  if (zopfli) {
     keep(zlibWrap(zopfliRaw(winner.data, 1), winner.data));
     if (winner.data.length > ZOPFLI_LIMIT) state.big = false;
   }
