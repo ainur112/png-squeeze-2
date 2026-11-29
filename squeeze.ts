@@ -33,10 +33,12 @@ export function squeeze(input, id, state = { big: true }) {
 
   // One cheap deflate decides which form is worth the deep passes.
   let winner = forms[0];
-  let winnerBytes = Infinity;
-  for (const form of forms) {
-    const bytes = deflateSync(form.data, { level: SCREEN }).length;
-    if (bytes < winnerBytes) { winnerBytes = bytes; winner = form; }
+  if (forms.length > 1) {
+    let winnerBytes = Infinity;
+    for (const form of forms) {
+      const bytes = deflateSync(form.data, { level: SCREEN }).length;
+      if (bytes < winnerBytes) { winnerBytes = bytes; winner = form; }
+    }
   }
 
   let best = null;
@@ -45,16 +47,15 @@ export function squeeze(input, id, state = { big: true }) {
     if (best === null || file.length < best.length) best = file;
   };
   const zopfli = winner.data.length <= ZOPFLI_LIMIT || state.big;
-  keep(deflateSync(winner.data, { level: 9 }));
+  if (!zopfli) keep(deflateSync(winner.data, { level: 9 }));
   // zopfli beats RLE and the filtered strategy outright, so they are only paid for where it is not
   // allowed to run: the two 3.7 MB streams.
-  if (!zopfli) keep(deflateSync(winner.data, { level: 9, strategy: 1 }));
   if (winner.bpp === 1 && !zopfli) keep(deflateSync(winner.data, { level: 9, strategy: 3 }));
   if (winner.alt) keep(deflateSync(winner.alt, { level: 9 }));
   // One stream past the limit still gets zopfli, the first one in the set: the server runs this at
   // about 2.4x our clock, and two of them would put the set over its wall.
   if (zopfli) {
-    keep(zlibWrap(zopfliRaw(winner.data, 1), winner.data));
+    keep(zlibWrap(zopfliRaw(winner.data, winner.data.length > 1_200_000 ? 2 : 1), winner.data));
     if (winner.data.length > ZOPFLI_LIMIT) state.big = false;
   }
 
