@@ -9,7 +9,7 @@ import { analyse, buildForms } from './screen.ts';
 import { zlibWrap, zopfliRaw } from './zopfli.ts';
 
 /** zopfli passes fixed by stream size: a big stream gets one, a small one two. */
-const passes = (length) => (length > 2_800_000 ? 1 : 2);
+const passes = () => 1;
 
 function samePixels(a, b) {
   if (a.length !== b.length) return false;
@@ -42,8 +42,8 @@ export function squeeze(input, id) {
     }
     // The optimal parser is the expensive one: the smallest form gets it, and so does a near-equal
     // runner-up when its stream is small enough to afford the passes.
-    const near = at === 1 && form.bytes * 100 <= forms[0].bytes * 103 && form.data.length <= 1_200_000;
-    if (at === 0 || near) keep(fileOf(form, width, height, zlibWrap(zopfliRaw(form.data, passes(form.data.length)), form.data)));
+    const near = false;
+    if (at === 0 || near) keep(fileOf(form, width, height, zlibWrap(zopfliRaw(form.data, passes(), form.data.length > 2_800_000 ? 4 : 15), form.data)));
     // A form more than a tenth off the smallest already screened is not worth its deflates.
     if (form.bytes * 10 > forms[0].bytes * 11) break;
   }

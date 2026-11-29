@@ -198,7 +198,8 @@ export function buildForms(rgba, width, height, analysis) {
   const forms = [];
   if (!analysis.many) {
     // A grey image usually loses the palette form to its own grey type, so it gets one order only.
-    for (const mode of analysis.grey ? ['neighbour'] : ['neighbour', 'luminance']) {
+    const orders = analysis.grey || analysis.opaque ? ['neighbour'] : ['neighbour'];
+    for (const mode of analysis.opaque && !analysis.grey ? ['neighbour', 'luminance'] : orders) {
       const palette = paletteForm(rgba, analysis.counts, width, height, mode);
       forms.push({ type: 3, bpp: 1, samples: palette.index, plte: palette.plte, trns: palette.trns });
     }
@@ -215,7 +216,7 @@ export function buildForms(rgba, width, height, analysis) {
   const out = [];
   for (const form of forms) {
     // Narrow samples are cheap to walk; a four-byte stream gets fewer steps so the set still fits.
-    const { out: data, bytes } = bestMask(form.samples, width, height, form.bpp, form.bpp === 1 ? 24 : 5);
+    const { out: data, bytes } = bestMask(form.samples, width, height, form.bpp, form.bpp === 1 ? 14 : 2);
     out.push({ ...form, data, bytes });
   }
   out.sort((a, b) => a.bytes - b.bytes);

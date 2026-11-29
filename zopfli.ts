@@ -11,11 +11,11 @@ export const ready = new Promise((resolve) => {
 });
 
 /** Raw deflate of `data` after `iterations` optimal-parse passes, blocks split by zopfli. */
-export function zopfliRaw(data, iterations) {
+export function zopfliRaw(data, iterations, splitMax = 15) {
   const input = zopfli.allocate(data, 'i8', zopfli.ALLOC_NORMAL);
   const output = zopfli._createZopfliJsOutput();
   // format 2 = raw deflate; verbose off; blocksplitting on with zopfli's own 15 cap.
-  zopfli._compress(input, data.length, output, 2, 0, 0, iterations, 1, 15);
+  zopfli._compress(input, data.length, output, 2, 0, 0, iterations, 1, splitMax);
   const at = zopfli._getBuffer(output);
   const size = zopfli._getBufferSize(output);
   const raw = zopfli.HEAPU8.slice(at, at + size);
