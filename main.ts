@@ -11,9 +11,10 @@ const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 await ready;
 
 let failed = 0;
+const state = { big: true };
 for (const id of readdirSync(INPUT).sort()) {
   try {
-    const answer = squeeze(INPUT, id);
+    const answer = squeeze(INPUT, id, state);
     mkdirSync(join(OUTPUT, id), { recursive: true });
     writeFileSync(join(OUTPUT, id, 'image.png'), answer);
     console.log(`${id} ${answer.length}`);

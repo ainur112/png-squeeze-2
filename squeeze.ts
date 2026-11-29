@@ -26,7 +26,7 @@ function fileOf(form, width, height, stream) {
   return pngOf(chunks);
 }
 
-export function squeeze(input, id) {
+export function squeeze(input, id, state = { big: true }) {
   const source = new Uint8Array(readFileSync(join(input, id, 'image.png')));
   const { width, height, rgba } = decodePng(source);
   const forms = buildForms(rgba, width, height, analyse(rgba));
@@ -48,7 +48,12 @@ export function squeeze(input, id) {
   keep(deflateSync(winner.data, { level: 9, strategy: 1 }));
   if (winner.bpp === 1) keep(deflateSync(winner.data, { level: 9, strategy: 3 }));
   if (winner.alt) keep(deflateSync(winner.alt, { level: 9 }));
-  if (winner.data.length <= ZOPFLI_LIMIT) keep(zlibWrap(zopfliRaw(winner.data, 1), winner.data));
+  // One stream past the limit still gets zopfli, the first one in the set: the server runs this at
+  // about 2.4x our clock, and two of them would put the set over its wall.
+  if (winner.data.length <= ZOPFLI_LIMIT || state.big) {
+    keep(zlibWrap(zopfliRaw(winner.data, 1), winner.data));
+    if (winner.data.length > ZOPFLI_LIMIT) state.big = false;
+  }
 
   const back = best && decodePng(best);
   if (!back || !samePixels(back.rgba, rgba)) return source;
