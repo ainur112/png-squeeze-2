@@ -1,6 +1,6 @@
-// squeeze.ts — one screenshot: decode, screen the forms, and deep-deflate the cheapest with fixed
-// work (zlib level 9 in two strategies, once with zopfli). The smallest file that decodes back to
-// exactly the same samples wins.
+// squeeze.ts — one screenshot: decode, screen the forms with one cheap deflate, then deflate only the
+// winner deeply (zlib level 9 in two strategies, RLE on byte samples, zopfli when the stream is small
+// enough) and keep the smallest file that decodes back to exactly the same samples.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -8,8 +8,9 @@ import { decodePng, ihdrOf, pngOf } from './png.ts';
 import { analyse, buildForms } from './screen.ts';
 import { zlibWrap, zopfliRaw } from './zopfli.ts';
 
-/** zopfli passes fixed by stream size: a big stream gets one, a small one two. */
-const passes = () => 1;
+const SCREEN = 6;
+/** One zopfli pass costs about 4.5 s at 2.7 MB, so a stream past this stays on zlib alone. */
+const ZOPFLI_LIMIT = 2_800_000;
 
 function samePixels(a, b) {
   if (a.length !== b.length) return false;
@@ -30,23 +31,24 @@ export function squeeze(input, id) {
   const { width, height, rgba } = decodePng(source);
   const forms = buildForms(rgba, width, height, analyse(rgba));
 
-  let best = null;
-  const keep = (file) => { if (best === null || file.length < best.length) best = file; };
-  for (let at = 0; at < forms.length; at++) {
-    const form = forms[at];
-    keep(fileOf(form, width, height, deflateSync(form.data, { level: 9 })));
-    // Byte samples are cheap to try again; a four-byte stream keeps just the plain pass.
-    if (form.bpp === 1) {
-      keep(fileOf(form, width, height, deflateSync(form.data, { level: 9, strategy: 1 })));
-      keep(fileOf(form, width, height, deflateSync(form.data, { level: 9, strategy: 3 })));
-    }
-    // The optimal parser is the expensive one: the smallest form gets it, and so does a near-equal
-    // runner-up when its stream is small enough to afford the passes.
-    const near = false;
-    if (at === 0 || near) keep(fileOf(form, width, height, zlibWrap(zopfliRaw(form.data, passes(), form.data.length > 2_800_000 ? 4 : 15), form.data)));
-    // A form more than a tenth off the smallest already screened is not worth its deflates.
-    if (form.bytes * 10 > forms[0].bytes * 11) break;
+  // One cheap deflate decides which form is worth the deep passes.
+  let winner = forms[0];
+  let winnerBytes = Infinity;
+  for (const form of forms) {
+    const bytes = deflateSync(form.data, { level: SCREEN }).length;
+    if (bytes < winnerBytes) { winnerBytes = bytes; winner = form; }
   }
+
+  let best = null;
+  const keep = (stream) => {
+    const file = fileOf(winner, width, height, stream);
+    if (best === null || file.length < best.length) best = file;
+  };
+  keep(deflateSync(winner.data, { level: 9 }));
+  keep(deflateSync(winner.data, { level: 9, strategy: 1 }));
+  if (winner.bpp === 1) keep(deflateSync(winner.data, { level: 9, strategy: 3 }));
+  if (winner.alt) keep(deflateSync(winner.alt, { level: 9 }));
+  if (winner.data.length <= ZOPFLI_LIMIT) keep(zlibWrap(zopfliRaw(winner.data, 1), winner.data));
 
   const back = best && decodePng(best);
   if (!back || !samePixels(back.rgba, rgba)) return source;

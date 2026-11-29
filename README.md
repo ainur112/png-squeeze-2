@@ -11,12 +11,14 @@ thread:
    256 colours to a palette);
 2. order the palette by on-screen adjacency so neighbouring colours get
    neighbouring indices;
-3. search the row filter mask by a fixed hill climb priced with zlib, seeded
-   from the pixels so two runs walk the same path;
-4. deflate the cheapest form with zlib level 9 and with zopfli (vendored
-   wasm), keeping the smallest stream that decodes back to the same samples.
+3. rank the five row filters plus a per-row minimum-sum mask with a cheap
+   deflate and keep the one that wins, which differs per image (palette
+   indexes stay unfiltered, grey and colour pick their own);
+4. deflate that stream with zlib level 9 (two strategies, plus RLE on byte
+   samples) and, when it is at most 2.8 MB, with zopfli (vendored wasm),
+   keeping the smallest that decodes back to the same samples.
 
-Every count is fixed — no clock, no randomness — so a run is deterministic.
+Every count is fixed — no clock, no randomness — so a run is deterministic; the wall stays far under the 60 s budget by keeping zopfli off the 3.7 MB streams.
 Run: `node main.ts` with `/input/<id>/image.png` and `/output/<id>/image.png`.
 
 Licence: MIT (see LICENSE). zopfli and its wasm build are Apache-2.0 (see

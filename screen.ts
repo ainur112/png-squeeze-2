@@ -2,7 +2,7 @@
 // smallest. Filters are searched by a hill climb over a fixed trial count, never by the clock: the
 // rows are picked by a small hash-seeded generator, so two runs walk the same path.
 import { deflateSync } from 'node:zlib';
-import { filterRow } from './png.ts';
+import { filterFixed, filterRow } from './png.ts';
 
 const SCREEN_LEVEL = 4;
 
@@ -68,6 +68,7 @@ function paletteOrder(entries, rgba, width, height, mode) {
   const opaque = entries.filter((entry) => entry.alpha === 255);
   if (opaque.length < 3) return transparent.concat(opaque.sort((a, b) => b.count - a.count || a.key - b.key));
   if (mode === 'luminance') return transparent.concat(opaque.sort((a, b) => shade(a.key) - shade(b.key) || a.key - b.key));
+  if (mode === 'count') return transparent.concat(opaque.sort((a, b) => b.count - a.count || a.key - b.key));
 
   opaque.sort((a, b) => b.count - a.count || a.key - b.key);
   const at = new Map();
@@ -147,59 +148,95 @@ function paletteForm(rgba, counts, width, height, mode) {
   return { index, plte, trns };
 }
 
-/** A fixed seed from the image itself, so the row walk is the same on every run. */
-function seedOf(samples) {
-  let hash = 0x811c9dc5;
-  const step = Math.max(1, (samples.length / 4096) | 0);
-  for (let i = 0; i < samples.length; i += step) hash = Math.imul(hash ^ samples[i], 16777619);
-  return hash >>> 0 || 1;
+/** Per-row minimum sum of absolute signed bytes over the five filters: the PNG spec's own pick. */
+function minSumMask(samples, width, height, bpp) {
+  const byteWidth = width * bpp;
+  const out = new Uint8Array((byteWidth + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const rowAt = y * byteWidth;
+    const upAt = rowAt - byteWidth;
+    let bestKind = 0;
+    let bestSum = Infinity;
+    for (let kind = 0; kind <= 4; kind++) {
+      let sum = 0;
+      for (let x = 0; x < byteWidth; x++) {
+        const value = samples[rowAt + x];
+        const left = x >= bpp ? samples[rowAt + x - bpp] : 0;
+        const up = upAt >= 0 ? samples[upAt + x] : 0;
+        const upLeft = upAt >= 0 && x >= bpp ? samples[upAt + x - bpp] : 0;
+        let predicted = 0;
+        if (kind === 1) predicted = left;
+        else if (kind === 2) predicted = up;
+        else if (kind === 3) predicted = (left + up) >> 1;
+        else if (kind === 4) {
+          const guess = left + up - upLeft;
+          const dl = Math.abs(guess - left);
+          const du = Math.abs(guess - up);
+          const dul = Math.abs(guess - upLeft);
+          predicted = dl <= du && dl <= dul ? left : du <= dul ? up : upLeft;
+        }
+        const signed = (value - predicted) & 255;
+        sum += signed < 128 ? signed : 256 - signed;
+        if (sum >= bestSum) break;
+      }
+      if (sum < bestSum) { bestSum = sum; bestKind = kind; }
+    }
+    filterRow(bestKind, samples, rowAt, upAt, byteWidth, bpp, out, y * (byteWidth + 1));
+  }
+  return out;
 }
 
 /**
- * The filter mask that codes this sample stream smallest: each whole-image strategy is priced
- * first and the cheapest kept, then `trial` hill-climb steps retry one row under another filter and
- * keep the change when the stream shortens. Every price is zlib at level 4.
+ * Sampled detector for one global filter that could beat the row minimum: every eighth row and
+ * fourth pixel, all five filters. It is worth a deflate only when it wins the sample by eight
+ * percent, the gap a full pass keeps; otherwise -1.
  */
-function bestMask(samples, width, height, bpp, trial) {
-  const byteWidth = width * bpp;
-  const out = new Uint8Array((byteWidth + 1) * height);
-  const mask = new Uint8Array(height);
-  const write = (y, kind) => {
-    mask[y] = kind;
-    filterRow(kind, samples, y * byteWidth, y * byteWidth - byteWidth, byteWidth, bpp, out, y * (byteWidth + 1));
-  };
-  let best = Infinity;
+function sampleWinner(samples, width, height, bpp) {
+  const sums = new Float64Array(5);
+  let floor = 0;
+  for (let y = 0; y < height; y += 8) {
+    const rowAt = y * width * bpp;
+    const upAt = rowAt - width * bpp;
+    const row = new Float64Array(5);
+    for (let x = 0; x < width; x += 4) {
+      for (let c = 0; c < bpp; c++) {
+        const at = x * bpp + c;
+        const value = samples[rowAt + at];
+        const left = at >= bpp ? samples[rowAt + at - bpp] : 0;
+        const up = upAt >= 0 ? samples[upAt + at] : 0;
+        const upLeft = upAt >= 0 && at >= bpp ? samples[upAt + at - bpp] : 0;
+        const guess = left + up - upLeft;
+        const dl = Math.abs(guess - left);
+        const du = Math.abs(guess - up);
+        const dul = Math.abs(guess - upLeft);
+        const signed = (value - (dl <= du && dl <= dul ? left : du <= dul ? up : upLeft)) & 255;
+        row[0] += value < 128 ? value : 256 - value;
+        const sub = (value - left) & 255;
+        row[1] += sub < 128 ? sub : 256 - sub;
+        const upDiff = (value - up) & 255;
+        row[2] += upDiff < 128 ? upDiff : 256 - upDiff;
+        const avg = (value - ((left + up) >> 1)) & 255;
+        row[3] += avg < 128 ? avg : 256 - avg;
+        row[4] += signed < 128 ? signed : 256 - signed;
+      }
+    }
+    let rowBest = row[0];
+    for (let kind = 0; kind < 5; kind++) {
+      sums[kind] += row[kind];
+      if (row[kind] < rowBest) rowBest = row[kind];
+    }
+    floor += rowBest;
+  }
   let bestKind = 0;
-  for (let kind = 0; kind <= 4; kind++) {
-    for (let y = 0; y < height; y++) write(y, kind);
-    const size = deflateSync(out, { level: SCREEN_LEVEL }).length;
-    if (size < best) { best = size; bestKind = kind; }
-  }
-  for (let y = 0; y < height; y++) write(y, bestKind);
-
-  let seed = seedOf(samples);
-  const roll = () => {
-    seed = (Math.imul(seed ^ (seed >>> 15), 2246822507) + 0x9e3779b9) >>> 0;
-    return seed;
-  };
-  for (let step = 0; step < trial; step++) {
-    const y = roll() % height;
-    const was = mask[y];
-    write(y, (was + 1 + (roll() >>> 9) % 4) % 5);
-    const size = deflateSync(out, { level: SCREEN_LEVEL }).length;
-    if (size < best) best = size;
-    else write(y, was);
-  }
-  return { out, bytes: best };
+  for (let kind = 1; kind <= 4; kind++) if (sums[kind] < sums[bestKind]) bestKind = kind;
+  return sums[bestKind] * 100 <= floor * 92 ? bestKind : -1;
 }
 
-/** The candidate forms, cheapest-screened first, each with its filtered stream. */
+/** The candidate forms, each with its filtered stream and, when the sample warrants it, a second. */
 export function buildForms(rgba, width, height, analysis) {
   const forms = [];
   if (!analysis.many) {
-    // A grey image usually loses the palette form to its own grey type, so it gets one order only.
-    const orders = analysis.grey || analysis.opaque ? ['neighbour'] : ['neighbour'];
-    for (const mode of analysis.opaque && !analysis.grey ? ['neighbour', 'luminance'] : orders) {
+    for (const mode of ['count', 'neighbour']) {
       const palette = paletteForm(rgba, analysis.counts, width, height, mode);
       forms.push({ type: 3, bpp: 1, samples: palette.index, plte: palette.plte, trns: palette.trns });
     }
@@ -213,12 +250,26 @@ export function buildForms(rgba, width, height, analysis) {
     else forms.push({ type: analysis.opaque ? 2 : 6, bpp: analysis.opaque ? 3 : 4, samples: samplesOf(rgba, analysis.opaque ? 2 : 6) });
   }
 
-  const out = [];
+  // Index bytes keep their runs under None; wider samples go by the row minimum, plus one global
+  // filter when the sample says it would win by eight percent or more.
   for (const form of forms) {
-    // Narrow samples are cheap to walk; a four-byte stream gets fewer steps so the set still fits.
-    const { out: data, bytes } = bestMask(form.samples, width, height, form.bpp, form.bpp === 1 ? 14 : 2);
-    out.push({ ...form, data, bytes });
+    // Index bytes keep their runs under None. Wider samples rank the five global filters plus the
+    // row minimum with a cheap deflate and keep the one that actually wins, which is not the same
+    // filter for a gradient, a photo patch and a text row.
+    if (form.type === 3) {
+      form.data = filterFixed(form.samples, width, height, 1, 0);
+      continue;
+    }
+    const options = [];
+    for (let kind = 0; kind <= 4; kind++) options.push(filterFixed(form.samples, width, height, form.bpp, kind));
+    options.push(minSumMask(form.samples, width, height, form.bpp));
+    let best = options[0];
+    let bestBytes = Infinity;
+    for (const data of options) {
+      const bytes = deflateSync(data, { level: 4 }).length;
+      if (bytes < bestBytes) { bestBytes = bytes; best = data; }
+    }
+    form.data = best;
   }
-  out.sort((a, b) => a.bytes - b.bytes);
-  return out;
+  return forms;
 }
