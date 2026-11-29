@@ -1,0 +1,5 @@
+Contains zopfli, Copyright 2011 Google Inc, Apache License 2.0
+(https://github.com/google/zopfli), as built to WebAssembly by
+universal-zopfli-js, Copyright 2017 FUJI Goro, Apache License 2.0
+(https://github.com/gfx/universal-zopfli-js). The vendored build under
+vendor/zopfli/ keeps its licence in vendor/zopfli/LICENSE-gfx-zopfli.md.
